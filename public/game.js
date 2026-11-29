@@ -235,11 +235,12 @@ function seatKnifeInFist(){if(!gun||!viewGlove)return;const hold=gun.userData.wp
     _az.crossVectors(_ax,_ay);
     if(_az.lengthSq()<1e-8){_ax.set(0,0,1).applyQuaternion(hold.quaternion);_ax.addScaledVector(_ay,-_ax.dot(_ay)).normalize().negate();_az.crossVectors(_ax,_ay)}
     _am.makeBasis(_ax,_ay,_az);fist.quaternion.setFromRotationMatrix(_am);
+    bendArmOut(fist,1);
     return}
   if(hold.parent!==fist)fist.add(hold);
   hold.position.set(0,.01,0);
   hold.rotation.set(Math.PI/2,0,0);
-  hold.scale.set(1,1,1)}
+  hold.scale.set(1,1,1);bendArmOut(fist,1)}
 function viewCat(id){if(id==='awp')return'sniper';if(id==='mp9')return'smg';if(id==='glock'||id==='deagle')return'pistol';if(id==='he'||id==='flash'||id==='smoke')return'nade';if(id==='knife')return'knife';return'rifle'}
 const VIEW_POSE={
 // Gun points at crosshair. Hands are huge + low so sleeves exit the BOTTOM of the screen.
@@ -270,8 +271,8 @@ smg:{L:{at:[0,.005,-.09],f:[.55,.25,-.8],p:[-.2,1,0]}},
 rifle:{L:{mag:1,at:[0,-.06,-.02],up:[0,.88,.47],p:[1,0,0]}},
 sniper:{L:{at:[0,.01,-.16],f:[.55,.25,-.8],p:[-.2,1,0]}},
 nade:{R:{at:[0,-.01,.02],f:[-.1,.3,-.95],p:[-1,0,0]}},
-// knife: fist lower-right (knife is parented here); open left hand on the left
-knife:{K:{at:[.04,-.02,.06],f:[.3,.6,-.5],p:[.85,-.4,.15]},O:{cam:1,at:[-.22,-.15,-.3],f:[.3,.9,-.2],p:[.5,0,-.8]}}};
+// knife: fist on the knife, sleeve out the right edge; open hand reaches in from the left edge
+knife:{K:{at:[.04,-.02,.06],f:[.3,.6,-.5],p:[.85,-.4,.15]},O:{cam:1,at:[-.3,-.06,-.34],f:[.88,.4,-.12],p:[.12,.15,-.95]}}};
 // knuckle line height, finger centre-line x and curl radius, in the model's rest-pose units
 const ARM_SCALE=.42,ARM_KN=.285,ARM_FX=.025,ARM_CR=.075;
 let gloveTpl=null,gloveState='idle',viewGlove=null;
@@ -297,6 +298,27 @@ return root}
 // The source forearm is cut off ~23cm behind the knuckles, which ends mid-screen; lengthen it so the sleeve runs off the edge
 const ARM_SLEEVE=-.1,ARM_STRETCH=3.2;
 function stretchSleeve(g){const p=g.attributes.position;for(let i=0;i<p.count;i++){const y=p.getY(i);if(y<ARM_SLEEVE)p.setY(i,ARM_SLEEVE+(y-ARM_SLEEVE)*ARM_STRETCH)}g.computeBoundingSphere()}
+// Curve the forearm so the sleeve leaves the side of the screen. sign -1 = left edge, +1 = right edge.
+// Hand verts stay put; only the sleeve (below the wrist) turns.
+function bendArmOut(pivot,sign){let mesh=null;if(pivot)for(const ch of pivot.children)if(ch.isMesh){mesh=ch;break}if(!mesh||!mesh.geometry)return;
+const vp=VIEW_POSE[viewCat(vmId())]||VIEW_POSE.rifle;
+const gq=new THREE.Quaternion().setFromEuler(new THREE.Euler(vp.tip||0,vp.ry||0,vp.rz||0)).invert();
+const dir=new THREE.Vector3(sign,-.08,0).normalize().applyQuaternion(gq).applyQuaternion(pivot.quaternion.clone().invert());
+if(dir.lengthSq()<1e-6)return;dir.normalize();
+const g=mesh.geometry,p=g.attributes.position,nm=g.attributes.normal;
+if(!g.userData.basePos){g.userData.basePos=new Float32Array(p.array);if(nm)g.userData.baseNrm=new Float32Array(nm.array)}
+const base=g.userData.basePos,baseN=g.userData.baseNrm,from=new THREE.Vector3(0,-1,0);
+const ang=from.angleTo(dir),axis=new THREE.Vector3().crossVectors(from,dir);
+const restore=ang<0.08||axis.lengthSq()<1e-8;if(!restore)axis.normalize();
+const turn=Math.min(ang,1.35),v=new THREE.Vector3(),n=new THREE.Vector3(),qq=new THREE.Quaternion();
+// Turn at the wrist, not down the off-screen sleeve, or the arm still looks like it drops out the bottom
+const WRIST=.04,FULL=-.22;
+for(let i=0;i<p.count;i++){const y=base[i*3+1];v.set(base[i*3],y,base[i*3+2]);
+let t=y<WRIST?Math.min(1,(WRIST-y)/(WRIST-FULL)):0;t=t*t*(3-2*t);
+if(!restore&&t>0){qq.setFromAxisAngle(axis,turn*t);v.applyQuaternion(qq)}
+p.setXYZ(i,v.x,v.y,v.z);
+if(nm&&baseN){n.set(baseN[i*3],baseN[i*3+1],baseN[i*3+2]);if(!restore&&t>0)n.applyQuaternion(qq);nm.setXYZ(i,n.x,n.y,n.z)}}
+p.needsUpdate=true;if(nm)nm.needsUpdate=true;g.computeBoundingSphere()}
 function curlFingers(g){const p=g.attributes.position,nm=g.attributes.normal,tg=g.attributes.tangent;
 for(let i=0;i<p.count;i++){const y0=p.getY(i),d=y0-ARM_KN;if(d<=0)continue;const t=d/ARM_CR,c=Math.cos(t),s=Math.sin(t),r=ARM_CR+p.getX(i)-ARM_FX;
 p.setXY(i,ARM_FX-ARM_CR+r*c,ARM_KN+r*s);for(const a of [nm,tg])if(a){const x=a.getX(i),y=a.getY(i);a.setXY(i,x*c-y*s,x*s+y*c)}}}
@@ -332,7 +354,7 @@ for(const s of ['L','R','O','K']){const pv=u.arms[s],c=P[s];if(!pv||!c)continue;
 if(c.cam){const vp=VIEW_POSE[cat]||VIEW_POSE.rifle,q=new THREE.Quaternion().setFromEuler(new THREE.Euler(vp.tip||0,vp.ry||0,vp.rz||0)).invert(),
 o=new THREE.Vector3(vp.gx,vp.gy-(VM_DROP[cat]||0),vp.gz+(VIEW_Z[vmId()]||0)).multiplyScalar(1/(VM_ZOOM[cat]||1));
 pv.position.fromArray(c.at).sub(o).applyQuaternion(q);_ay.fromArray(c.f).normalize().applyQuaternion(q);_ax.fromArray(c.p).applyQuaternion(q);
-_ax.addScaledVector(_ay,-_ax.dot(_ay)).normalize().negate();_az.crossVectors(_ax,_ay);_am.makeBasis(_ax,_ay,_az);pv.quaternion.setFromRotationMatrix(_am);pv.userData.camL=new THREE.Matrix4().compose(pv.position,pv.quaternion,pv.scale);continue}
+_ax.addScaledVector(_ay,-_ax.dot(_ay)).normalize().negate();_az.crossVectors(_ax,_ay);_am.makeBasis(_ax,_ay,_az);pv.quaternion.setFromRotationMatrix(_am);pv.userData.camL=new THREE.Matrix4().compose(pv.position,pv.quaternion,pv.scale);if(s==='O')bendArmOut(pv,-1);continue}
 pv.userData.camL=null;
 if(c.up){const g=c.mag&&magGrip(),at=g?g.at:c.at;_ax.fromArray(c.p).negate().normalize();_az.fromArray(g?g.up:c.up).multiplyScalar(s==='L'?-1:1);_az.addScaledVector(_ax,-_az.dot(_ax)).normalize();
 _ay.crossVectors(_az,_ax);_am.makeBasis(_ax,_ay,_az);pv.quaternion.setFromRotationMatrix(_am);pv.position.fromArray(at);continue}
